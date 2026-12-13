@@ -1,0 +1,72 @@
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+ID_APP ICON "mandelbrot.ico"
+1 RT_MANIFEST "mandelbrot.manifest"
+201 RCDATA "shaders/fullscreen.vert"
+202 RCDATA "shaders/mandelbrot.frag"
+203 RCDATA "shaders/present.frag"
+204 RCDATA "LICENSE"
+
+STRINGTABLE
+BEGIN
+    1 "Mandelbrot"
+END
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Mandelbrot Screen Saver"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "Mandelbrot"
+            VALUE "OriginalFilename", "Mandelbrot.scr"
+            VALUE "ProductName", "Mandelbrot"
+            VALUE "ProductVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
+ID_SETTINGS DIALOGEX 0, 0, DIALOG_WIDTH, DIALOG_HEIGHT
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+CAPTION "Mandelbrot Screen Saver"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Seahorse valley", ID_REGION, 14, 11, 234, 17, SS_CENTERIMAGE
+    RTEXT "", ID_REGION_NUMBER, 250, 11, 90, 17, SS_CENTERIMAGE
+    CONTROL "", ID_CANVAS, CANVAS_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 14, 35, 326, 180
+    LTEXT "", ID_FAILURE, 24, 60, 306, 120, SS_NOPREFIX | NOT WS_VISIBLE
+
+    LTEXT "Appearance", ID_HEADING, 358, 11, 154, 17, SS_CENTERIMAGE
+    LTEXT "Colour &palette", -1, 358, 35, 154, 12
+    COMBOBOX ID_PALETTE, 358, 49, 154, 214, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL
+    LTEXT "Rendering &quality", ID_QUALITY_LABEL, 358, 82, 154, 12
+    COMBOBOX ID_QUALITY, 358, 96, 154, 90, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL
+    LTEXT "", ID_QUALITY_INFO, 358, 116, 154, 24, SS_NOPREFIX
+    LTEXT "Journey &speed", ID_SPEED_LABEL, 358, 151, 100, 12
+    RTEXT "", ID_RATE, 458, 151, 54, 12
+    CONTROL "Journey speed", ID_SPEED, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 354, 166, 162, 19
+    LTEXT "Very slow", ID_SLOW, 358, 186, 75, 12
+    RTEXT "Fast", ID_FAST, 437, 186, 75, 12
+
+    PUSHBUTTON "Pa&use", ID_PAUSE, 14, 223, 57, 18
+    PUSHBUTTON "&Next region", ID_NEXT, 77, 223, 72, 18
+    PUSHBUTTON "&Full screen", ID_FULL, 263, 223, 77, 18
+    PUSHBUTTON "Restore &defaults", ID_DEFAULTS, 416, 223, 96, 18
+    CONTROL "", ID_DIVIDER, "STATIC", SS_ETCHEDHORZ, 0, 251, 526, 1
+    LTEXT "", ID_DEVICE, 14, 260, 333, 18, SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX
+    DEFPUSHBUTTON "&Save", IDOK, 364, 260, 71, 18
+    PUSHBUTTON "Cancel", IDCANCEL, 441, 260, 71, 18
+END
