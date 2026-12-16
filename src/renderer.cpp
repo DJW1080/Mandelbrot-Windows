@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "refinement.hpp"
 
 #include <GL/gl.h>
 #include <algorithm>
@@ -100,6 +101,7 @@ constexpr GLenum vertexShader = 0x8B31, fragmentShader = 0x8B30;
 constexpr GLenum compileStatus = 0x8B81, linkStatus = 0x8B82;
 constexpr GLenum framebuffer = 0x8D40, framebufferComplete = 0x8CD5;
 constexpr GLenum colourAttachment = 0x8CE0, srgb8Alpha8 = 0x8C43, clampToEdge = 0x812F;
+constexpr GLenum timeElapsed = 0x88BF, queryResult = 0x8866, resultAvailable = 0x8867;
 
 struct GL {
 #define GL_PROC(result, name, ...) \
@@ -129,6 +131,11 @@ struct GL {
     GL_PROC(void, BindFramebuffer, GLenum, GLuint);
     GL_PROC(void, FramebufferTexture2D, GLenum, GLenum, GLenum, GLuint, GLint);
     GL_PROC(GLenum, CheckFramebufferStatus, GLenum);
+    GL_PROC(void, GenQueries, GLsizei, GLuint*);
+    GL_PROC(void, BeginQuery, GLenum, GLuint);
+    GL_PROC(void, EndQuery, GLenum);
+    GL_PROC(void, GetQueryObjectiv, GLuint, GLenum, GLint*);
+    GL_PROC(void, GetQueryObjectui64v, GLuint, GLenum, std::uint64_t*);
 #undef GL_PROC
 
     GLuint compile(GLenum kind, int resource) const {
@@ -196,7 +203,6 @@ struct Frame {
     }
 };
 
-constexpr int stripPixels = 130000;
 } // namespace
 
 struct Renderer::Impl {
@@ -205,6 +211,11 @@ struct Renderer::Impl {
     std::wstring device;
     GLuint orbit, present;
     Frame front, back;
+    View previous{};
+    Extent output{};
+    DetailBudget budget;
+    GLuint timer = 0;
+    int timedPixels = 0;
     int nextRow = 0;
     bool complete = false;
 
@@ -219,6 +230,7 @@ struct Renderer::Impl {
         GLuint vao;
         gl.GenVertexArrays(1, &vao);
         gl.BindVertexArray(vao);
+        gl.GenQueries(1, &timer);
         glDisable(GL_DITHER); // The orbit shader applies stationary dithering.
     }
 
@@ -242,23 +254,46 @@ struct Renderer::Impl {
         glDisable(GL_SCISSOR_TEST);
     }
 
-    // The camera advances on every presentation, but every strip of a given
-    // detail image must use the same immutable camera and palette.
-    void refine(int width, int height, const View& view, const Settings& settings) {
-        if (back.width != width || back.height != height || back.palette != settings.palette
-            || back.quality != settings.quality || back.view.region != view.region) {
-            nextRow = 0;
-        }
+    void updateBudget() {
+        if (!timedPixels) return;
+        GLint ready = 0;
+        gl.GetQueryObjectiv(timer, resultAvailable, &ready);
+        if (!ready) return; // Never wait for the GPU on the window thread.
+        std::uint64_t ns = 0;
+        gl.GetQueryObjectui64v(timer, queryResult, &ns);
+        budget.observe(timedPixels, ns);
+        timedPixels = 0;
+    }
+
+    // Freeze the camera, dimensions and palette for a whole detail image.
+    // While moving, choose a size we can finish before the view gets stale.
+    void refine(const View& view, const Settings& settings) {
+        updateBudget();
+        const bool sameRegion = view.region == previous.region;
+        const bool paused = sameRegion && previous.span == view.span && previous.phase == view.phase;
+        if (back.palette != settings.palette || back.quality != settings.quality ||
+            back.view.region != view.region || back.view.span < view.span ||
+            back.view.span > 1.25 * view.span ||
+            (paused && (back.width != output.width || back.height != output.height ||
+                        back.view.span != view.span))) nextRow = 0;
         if (!nextRow) {
-            back.resize(gl, width, height);
+            const int frames = refinementFrames(sameRegion ? previous.span : 0, view.span);
+            const auto size = paused ? output :
+                fitImage(output.width, output.height, budget.pixels * frames);
+            back.resize(gl, size.width, size.height);
             back.view = view;
             back.palette = settings.palette;
             back.quality = settings.quality;
         }
-        const int rows = std::min(height - nextRow, std::max(1, stripPixels / width));
+        const int rows = std::min(back.height - nextRow, budget.rows(back.width));
+        if (!timedPixels) gl.BeginQuery(timeElapsed, timer);
         renderStrip(back, nextRow, rows);
+        if (!timedPixels) {
+            gl.EndQuery(timeElapsed);
+            timedPixels = back.width * rows;
+        }
         nextRow += rows;
-        if (nextRow == height) {
+        if (nextRow == back.height) {
             std::swap(front, back);
             nextRow = 0;
         }
@@ -267,25 +302,33 @@ struct Renderer::Impl {
     void draw(int width, int height, const View& view, const Settings& settings) {
         if (width < 1 || height < 1) return;
         context.makeCurrent();
+        if (output.width != width || output.height != height) {
+            nextRow = 0;
+            // A differently shaped window needs a fresh view immediately.
+            if (double(width) * output.height != double(height) * output.width)
+                front.palette = -1;
+            output = {width, height};
+        }
 
         auto exact = [&] {
             return front.width == width && front.height == height && front.palette == settings.palette
                 && front.quality == settings.quality && front.view.region == view.region
                 && front.view.span == view.span && front.view.phase == view.phase;
         };
-        if (!exact()) refine(width, height, view, settings);
-        complete = exact();
+        if (!exact()) refine(view, settings);
+        previous = view;
 
-        // Show a quick, complete Eco image on launch and region/palette changes
-        // while the first native-resolution image is still being computed.
-        if (front.palette != settings.palette || front.view.region != view.region) {
-            const double scale = std::sqrt(stripPixels / (double(width) * height));
-            front.resize(gl, std::max(1, int(width * scale)), std::max(1, int(height * scale)));
+        // Also cover time jumps or abrupt GPU slowdowns between measurements.
+        if (front.palette != settings.palette || front.view.region != view.region ||
+            front.view.span < view.span || front.view.span > 1.35 * view.span) {
+            const auto size = fitImage(width, height, DetailBudget::initialPixels);
+            front.resize(gl, size.width, size.height);
             front.view = view;
             front.palette = settings.palette;
             front.quality = 0;
             renderStrip(front, 0, front.height);
         }
+        complete = exact();
 
         gl.BindFramebuffer(framebuffer, 0);
         glViewport(0, 0, width, height);
@@ -295,7 +338,10 @@ struct Renderer::Impl {
         gl.Uniform2f(gl.GetUniformLocation(present, "uResolution"),
                      static_cast<float>(width), static_cast<float>(height));
         const float scale = static_cast<float>(view.span / front.view.span);
-        gl.Uniform2f(gl.GetUniformLocation(present, "uScale"), scale, scale);
+        // Even a rounded intermediate size must preserve square fractal pixels.
+        const float aspect = static_cast<float>((double(height) * front.width) /
+                                                (double(width) * front.height));
+        gl.Uniform2f(gl.GetUniformLocation(present, "uScale"), scale, scale * aspect);
         gl.Uniform1f(gl.GetUniformLocation(present, "uOpacity"), static_cast<float>(view.opacity));
         glDrawArrays(GL_TRIANGLES, 0, 3);
         if (glGetError() || !SwapBuffers(context.dc))

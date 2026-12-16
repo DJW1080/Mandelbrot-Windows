@@ -1,5 +1,5 @@
 #include "saver.hpp"
-#include "resource.h"
+#include "layout.hpp"
 
 #include <commctrl.h>
 #include <algorithm>
@@ -14,14 +14,84 @@ constexpr int sliderSteps = 1000;
 constexpr UINT_PTR renderTimer = 1;
 constexpr UINT refreshFonts = WM_APP + 1;
 
-// Keep the system font and the width of the controls at large text scales.
-// The preview and the gaps between groups take up the available space.
 struct Layout {
-    struct Item { HWND control; RECT units; };
+    struct Item { int id; RECT units; };
     std::vector<Item> items;
+    DialogLayout geometry{DIALOG_WIDTH, DIALOG_HEIGHT};
+
+    void place(HWND window) const {
+        const int x = GetScrollPos(window, SB_HORZ);
+        const int y = GetScrollPos(window, SB_VERT);
+        for (const auto& item : items) {
+            const auto child = GetDlgItem(window, item.id);
+            if (!child) continue; // A failed preview destroys its canvas.
+            RECT r = geometry.place(item.id, item.units);
+            MapDialogRect(window, &r);
+            OffsetRect(&r, -x, -y);
+            UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            if (item.id == ID_PALETTE || item.id == ID_QUALITY) flags |= SWP_NOSIZE;
+            SetWindowPos(child, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        }
+        // Previously clipped areas can contain pixels from the OpenGL canvas.
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+
+    void scroll(HWND window, int bar, int action, int wheel = 0) const {
+        SCROLLINFO info{};
+        info.cbSize = sizeof info;
+        info.fMask = SIF_ALL;
+        if (!GetScrollInfo(window, bar, &info)) return;
+        const int page = static_cast<int>(info.nPage);
+        const int line = std::max(1, page / 10);
+        switch (action) {
+        case SB_LINEUP: info.nPos -= line; break;
+        case SB_LINEDOWN: info.nPos += line; break;
+        case SB_PAGEUP: info.nPos -= page; break;
+        case SB_PAGEDOWN: info.nPos += page; break;
+        case SB_TOP: info.nPos = info.nMin; break;
+        case SB_BOTTOM: info.nPos = info.nMax; break;
+        case SB_THUMBPOSITION: case SB_THUMBTRACK: info.nPos = info.nTrackPos; break;
+        default:
+            if (!wheel) return;
+            info.nPos -= MulDiv(wheel, line, WHEEL_DELTA);
+        }
+        info.fMask = SIF_POS;
+        SetScrollInfo(window, bar, &info, TRUE);
+        place(window);
+    }
+
+    // Keep keyboard navigation usable on screens smaller than the compact layout.
+    static LRESULT CALLBACK focus(HWND child, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR, DWORD_PTR data) {
+        if (msg == WM_SETFOCUS) {
+            const HWND window = GetParent(child);
+            RECT r{}, client{};
+            GetWindowRect(child, &r);
+            MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&r), 2);
+            GetClientRect(window, &client);
+            InflateRect(&r, 8, 8);
+            const int x = r.left < 0 ? r.left : std::max(0L, r.right - client.right);
+            const int y = r.top < 0 ? r.top : std::max(0L, r.bottom - client.bottom);
+            if (x || y) {
+                SetScrollPos(window, SB_HORZ, GetScrollPos(window, SB_HORZ) + x, TRUE);
+                SetScrollPos(window, SB_VERT, GetScrollPos(window, SB_VERT) + y, TRUE);
+                reinterpret_cast<Layout*>(data)->place(window);
+            }
+        }
+        return DefSubclassProc(child, msg, wp, lp);
+    }
+
+    static void setRange(HWND window, int bar, int extent) {
+        RECT client{};
+        GetClientRect(window, &client);
+        const auto page = static_cast<UINT>(bar == SB_HORZ ? client.right : client.bottom);
+        SCROLLINFO info{sizeof info, SIF_RANGE | SIF_PAGE | SIF_POS, 0, extent - 1, page, 0, 0};
+        SetScrollInfo(window, bar, &info, TRUE);
+    }
 
     void fit(HWND window) {
         RECT outer{}, client{}, normal{0, 0, DIALOG_WIDTH, DIALOG_HEIGHT};
+        ShowScrollBar(window, SB_BOTH, FALSE);
         GetWindowRect(window, &outer);
         GetClientRect(window, &client);
         MapDialogRect(window, &normal);
@@ -30,45 +100,36 @@ struct Layout {
                 RECT r{};
                 GetWindowRect(child, &r);
                 MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&r), 2);
-                items.push_back({child, {MulDiv(r.left, DIALOG_WIDTH, normal.right),
+                items.push_back({GetDlgCtrlID(child), {MulDiv(r.left, DIALOG_WIDTH, normal.right),
                     MulDiv(r.top, DIALOG_HEIGHT, normal.bottom), MulDiv(r.right, DIALOG_WIDTH, normal.right),
                     MulDiv(r.bottom, DIALOG_HEIGHT, normal.bottom)}});
+                if (GetWindowLongPtrW(child, GWL_STYLE) & WS_TABSTOP)
+                    SetWindowSubclass(child, focus, 0, reinterpret_cast<DWORD_PTR>(this));
             }
         }
         MONITORINFO monitor{sizeof monitor, {}, {}, 0};
         if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
         const auto& work = monitor.rcWork;
-        const int frameX = outer.right - outer.left - client.right;
-        const int frameY = outer.bottom - outer.top - client.bottom;
-        const int availableX = work.right - work.left - frameX - 24;
-        const int availableY = work.bottom - work.top - frameY - 24;
-        const int dx = std::clamp(DIALOG_WIDTH - MulDiv(availableX, DIALOG_WIDTH, normal.right), 0, 100);
-        const int dy = std::clamp(DIALOG_HEIGHT - MulDiv(availableY, DIALOG_HEIGHT, normal.bottom), 0, 58);
-        RECT size{0, 0, DIALOG_WIDTH - dx, DIALOG_HEIGHT - dy};
-        MapDialogRect(window, &size);
-        if (client.right == size.right && client.bottom == size.bottom && !dx && !dy) return;
-        const int w = size.right + frameX, h = size.bottom + frameY;
-        const LONG x = std::max(work.left, std::min(outer.left, work.right - w));
-        const LONG y = std::max(work.top, std::min(outer.top, work.bottom - h));
+        const LONG frameX = outer.right - outer.left - client.right;
+        const LONG frameY = outer.bottom - outer.top - client.bottom;
+        const LONG w = std::min(normal.right + frameX, work.right - work.left - 24);
+        const LONG h = std::min(normal.bottom + frameY, work.bottom - work.top - 24);
+        const LONG x = std::clamp(outer.left, work.left, work.right - w);
+        const LONG y = std::clamp(outer.top, work.top, work.bottom - h);
         SetWindowPos(window, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        for (const auto& item : items) {
-            const int id = GetDlgCtrlID(item.control);
-            RECT r = item.units;
-            if (r.left >= 350 || id == ID_FULL || id == ID_REGION_NUMBER) OffsetRect(&r, -dx, 0);
-            else if (id != ID_PAUSE && id != ID_NEXT) r.right -= dx;
 
-            // Compress each group together so label-to-control spacing stays constant.
-            if (r.top >= 223) OffsetRect(&r, 0, -dy);
-            else if (id == ID_CANVAS) r.bottom -= dy;
-            else if (id == ID_QUALITY_LABEL || id == ID_QUALITY || id == ID_QUALITY_INFO)
-                OffsetRect(&r, 0, -dy / 4);
-            else if (id == ID_SPEED_LABEL || id == ID_RATE || id == ID_SPEED || id == ID_SLOW || id == ID_FAST)
-                OffsetRect(&r, 0, -dy * 3 / 4);
-            MapDialogRect(window, &r);
-            UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            if (id == ID_PALETTE || id == ID_QUALITY) flags |= SWP_NOSIZE; // Preserve dropdown height.
-            SetWindowPos(item.control, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        // A vertical scrollbar can reduce the width enough to need horizontal
+        // scrolling too. Recheck both pages after the first pass.
+        RECT minimum{0, 0, DialogLayout::minWidth, DialogLayout::minHeight};
+        MapDialogRect(window, &minimum);
+        for (int pass = 0; pass < 2; ++pass) {
+            setRange(window, SB_HORZ, minimum.right);
+            setRange(window, SB_VERT, minimum.bottom);
         }
+        GetClientRect(window, &client);
+        geometry = DialogLayout(MulDiv(client.right, DIALOG_WIDTH, normal.right),
+                                MulDiv(client.bottom, DIALOG_HEIGHT, normal.bottom));
+        place(window);
     }
 };
 
@@ -323,9 +384,20 @@ INT_PTR CALLBACK dialogProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == renderTimer) dialog->tick();
             return TRUE;
-        case WM_HSCROLL:
-            if (reinterpret_cast<HWND>(lp) == GetDlgItem(window, ID_SPEED)) dialog->readSpeed();
+        case WM_HSCROLL: case WM_VSCROLL:
+            if (!lp)
+                dialog->layout.scroll(window, message == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wp));
+            else if (reinterpret_cast<HWND>(lp) == GetDlgItem(window, ID_SPEED))
+                dialog->readSpeed();
             return TRUE;
+        case WM_MOUSEWHEEL: {
+            const auto style = GetWindowLongPtrW(window, GWL_STYLE);
+            if (!(style & (WS_HSCROLL | WS_VSCROLL))) return FALSE;
+            const bool horizontal = !(style & WS_VSCROLL) || ((wp & MK_SHIFT) && (style & WS_HSCROLL));
+            dialog->layout.scroll(window, horizontal ? SB_HORZ : SB_VERT, SB_ENDSCROLL,
+                                  GET_WHEEL_DELTA_WPARAM(wp));
+            return TRUE;
+        }
         case WM_COMMAND:
             dialog->command(LOWORD(wp), HIWORD(wp));
             return TRUE;
@@ -351,6 +423,7 @@ INT_PTR CALLBACK dialogProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         }
         case WM_CTLCOLORDLG:
             return reinterpret_cast<INT_PTR>(GetSysColorBrush(COLOR_WINDOW));
+        case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             PostMessageW(window, refreshFonts, 0, 0);
             return FALSE; // The per-monitor aware dialog manager resizes children.

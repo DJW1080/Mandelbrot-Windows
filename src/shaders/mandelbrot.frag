@@ -26,22 +26,18 @@ bool knownInterior(dvec2 c) {
     return cardioid || bulb;
 }
 
-vec2 orbit(dvec2 c) {
-    if (knownInterior(c)) return vec2(float(uIterations), 0.0);
+bool escaped(dvec2 c, out float smoothIteration) {
+    if (knownInterior(c)) return false;
     precise dvec2 z = dvec2(0.0LF);
-    double magnitudeSquared = 0.0LF;
-    int iteration = 0;
-    for (; iteration < uIterations; ++iteration) {
+    for (int iteration = 1; iteration <= uIterations; ++iteration) {
         z = dvec2(z.x * z.x - z.y * z.y, 2.0LF * z.x * z.y) + c;
-        magnitudeSquared = dot(z, z);
+        double magnitudeSquared = dot(z, z);
         if (magnitudeSquared > ESCAPE_RADIUS_SQUARED) {
-            ++iteration;
-            break;
+            smoothIteration = float(iteration) + 1.0 - log2(log(sqrt(float(magnitudeSquared))));
+            return true;
         }
     }
-    if (iteration >= uIterations) return vec2(float(uIterations), 0.0);
-    float smoothIteration = float(iteration) + 1.0 - log2(log(sqrt(float(magnitudeSquared))));
-    return vec2(float(iteration), smoothIteration);
+    return false;
 }
 
 vec3 paletteStop(int index) {
@@ -84,8 +80,8 @@ void main() {
     for (int index = 0; index < uSamples; ++index) {
         vec2 offset = uSamples == 1 ? vec2(0.0) : SAMPLE_OFFSETS[index];
         if (uSamples == 2) offset = index == 0 ? vec2(-0.25) : vec2(0.25);
-        vec2 result = orbit(coordinate(offset));
-        vec3 colour = result.x >= float(uIterations) ? INTERIOR : palette(result.y);
+        float smoothIteration;
+        vec3 colour = escaped(coordinate(offset), smoothIteration) ? palette(smoothIteration) : INTERIOR;
         linearColour += toLinear(colour);
     }
     vec3 colour = toSRGB(linearColour / float(uSamples));

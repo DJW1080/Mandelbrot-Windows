@@ -3,6 +3,7 @@
 #include <GL/gl.h>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -19,7 +20,7 @@ void check(bool condition, const char* message) {
 
 Image image(mb::Renderer& renderer, double time, mb::Settings settings,
             int w = width, int h = height) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 16; ++i) {
         renderer.draw(w, h, time, settings);
         if (renderer.settled()) break;
     }
@@ -61,13 +62,39 @@ void testRenderer(HWND window) {
         check(regions.insert(image(renderer, time, {})).second, "Region jump kept the old view");
     }
 
-    // More than one 130,000-pixel strip. Resize back and compare to a fresh
-    // rendering at the original dimensions with the same palette and quality.
+    // On the real axis just outside the cardioid cusp, these views escape
+    // one step before, exactly at, and one step past the Eco iteration limit.
+    int offset = -1;
+    for (double time : {47.30328, 47.30334, 47.30341}) {
+        const auto view = mb::sample(time);
+        const int limit = mb::iterationLimit(0, view.span);
+        const double c = view.real + 25 * (view.span / width);
+        double z = 0;
+        int step = 0;
+        while (z <= 256 && step <= limit) {
+            z = z * z + c;
+            ++step;
+        }
+        check(z > 256 && step == limit + offset, "Escape boundary test point changed");
+        const auto pixels = image(renderer, time, {0, 0});
+        check((pixels[pixels.size() / 2 + 25] == interior) == (step > limit),
+              "Wrong colour at the escape iteration limit");
+        ++offset;
+    }
+
+    // Inspect the image used for the very first presentation on each resize.
+    // It may be a quick preview or a complete detail image on a faster GPU.
     const auto original = image(renderer, 42, {0, 0});
-    check(MoveWindow(window, 0, 0, 512, 288, FALSE), "Cannot enlarge test window");
-    renderer.draw(512, 288, 42, {0, 0});
-    check(!renderer.settled(), "Partial frame incorrectly marked complete");
-    image(renderer, 42, {0, 0}, 512, 288);
+    for (int h : {288, 512, 288}) {
+        check(MoveWindow(window, 0, 0, 512, h, FALSE), "Cannot resize test window");
+        renderer.draw(512, h, 42, {0, 0});
+        GLint tw = 0, th = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        check(tw > 0 && th > 0 && std::abs(th * 512 - tw * h) < 512,
+              "First resize presentation reused the wrong aspect ratio");
+        image(renderer, 42, {0, 0}, 512, h);
+    }
     check(MoveWindow(window, 0, 0, width, height, FALSE), "Cannot shrink test window");
     check(image(renderer, 42, {0, 0}) == original, "Image changed after resizing back");
 }

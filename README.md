@@ -5,7 +5,7 @@ A native 64-bit Windows screen saver with an animated settings preview. The sing
 It targets Windows 10 and 11 on x64 and requires an OpenGL 4.0 or newer
 graphics driver. There is no separate runtime to install.
 
-**[Download Mandelbrot 0.1.0 for Windows x64](https://github.com/DJW1080/Mandelbrot-Windows/releases/download/v0.1.0/Mandelbrot-0.1.0-Windows-x86_64.zip)** · [Release notes and checksum](https://github.com/DJW1080/Mandelbrot-Windows/releases/tag/v0.1.0)
+**[Download Mandelbrot 0.1.1 for Windows x64](https://github.com/DJW1080/Mandelbrot-Windows/releases/download/v0.1.1/Mandelbrot-0.1.1-Windows-x86_64.zip)** · [Release notes and checksum](https://github.com/DJW1080/Mandelbrot-Windows/releases/tag/v0.1.1)
 
 ![Mandelbrot settings showing Seahorse valley in the Aurora palette](docs/Settings.png)
 
@@ -48,12 +48,16 @@ saver and apply that choice before deleting the extracted files.
 - **Restore defaults** loads Aurora, Ultra and 1.00× into the dialog. **Save**
   writes preferences for the current Windows account. **Cancel** discards changes.
 
-The GPU computes double-precision orbits in strips at the physical display
-resolution. The initial image uses fewer pixels so the tour can start promptly.
-As complete detail images arrive, the camera continues zooming between them.
-The renderer targets 30 presentations per second. Detail updates depend on the
-GPU, resolution and location in the fractal. Open **Settings** to see the
-graphics device or a driver error if the preview fails.
+On a small display or at large text sizes, the settings window reduces the
+preview size first. If scrollbars appear, use the wheel or press **Tab** to
+bring each control into view.
+
+The renderer targets 30 presentations per second. It measures how long the
+GPU spends computing double-precision orbits and adjusts the amount of work
+per frame. During a fast zoom it can use a smaller, more recent image to keep
+detail visible. **Pause** in Settings to let the preview finish at its full
+resolution and selected quality. The settings window also shows the graphics
+device or a driver error if the preview fails.
 
 ## Windows integration
 
@@ -82,8 +86,9 @@ cpack --config build/CPackConfig.cmake -C Release -B dist
 ```
 
 The Visual Studio output is `build\Release\Mandelbrot.scr`. The two desktop
-tests require an interactive desktop and OpenGL 4.0. To run just the portable
-tests, add `-LE desktop` to the CTest command.
+tests require an interactive desktop and OpenGL 4.0. The package test builds
+and unpacks a ZIP to verify its contents. To run just the portable tests,
+add `-L portable` to the CTest command.
 
 For a Linux cross-build, install CMake, Ninja and the MinGW-w64 x86-64 C++
 toolchain with windres. The resulting Windows binary is `build/Mandelbrot.scr`.
@@ -94,7 +99,8 @@ cmake --build build
 cpack --config build/CPackConfig.cmake -B dist
 ```
 
-The portable journey and command-line tests can also run natively on Linux.
+The portable journey, command-line, dialog layout and rendering budget tests
+can also run natively on Linux.
 
 ```sh
 cmake -S . -B build-tests
@@ -111,6 +117,7 @@ integration are written in C++ for this port.
 
 The x64 MinGW build was exercised in an isolated Wine 9 desktop with Mesa
 software OpenGL. Checks covered shader output, all palettes and regions,
-preview resizing and shutdown, preferences, display scaling and input dismissal.
+preview resizing and shutdown, preferences, compact layouts, display scaling
+and input dismissal.
 Installation through Windows itself, physical GPUs and multiple monitors
 still need testing on Windows.

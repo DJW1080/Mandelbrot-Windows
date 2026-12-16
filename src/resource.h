@@ -20,6 +20,7 @@
 #define ID_FAILURE 317
 #define ID_QUALITY_LABEL 318
 #define ID_SPEED_LABEL 319
+#define ID_PALETTE_LABEL 320
 #define DIALOG_WIDTH 526
 #define DIALOG_HEIGHT 288
 #define CANVAS_CLASS "Mandelbrot.View"
