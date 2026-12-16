@@ -37,6 +37,42 @@ std::vector<RECT> displays(HWND host) {
 }
 } // namespace
 
+// Full-screen windows share one launch, cursor baseline and exit decision.
+// The settings canvas and Windows' embedded preview never join this session.
+struct FullscreenSession {
+    const wchar_t* reason = nullptr;
+    bool checkDisplays = false;
+    bool checkFocus = false;
+    bool visible = false;
+    bool haveOrigin = false;
+    POINT origin{};
+    Clock::time_point shown{};
+
+    void firstFrame() {
+        // Compiling shaders and starting additional displays can take longer
+        // than the grace period. Discard motion queued during that work.
+        shown = Clock::now();
+        haveOrigin = GetCursorPos(&origin) != FALSE;
+        visible = true;
+    }
+
+    double age() const {
+        return std::chrono::duration<double>(Clock::now() - shown).count();
+    }
+
+    void motion() {
+        POINT point{};
+        if (!visible || !GetCursorPos(&point)) return;
+        const double elapsed = age();
+        if (!haveOrigin || elapsed < motionGraceSeconds) {
+            origin = point;
+            haveOrigin = true;
+        } else if (motionDismisses(point.x - origin.x, point.y - origin.y, elapsed)) {
+            reason = L"Mouse movement";
+        }
+    }
+};
+
 bool Canvas::registerClass() {
     WNDCLASSW wc{};
     wc.style = CS_OWNDC;
@@ -47,10 +83,9 @@ bool Canvas::registerClass() {
     return RegisterClassW(&wc) != 0;
 }
 
-Canvas::Canvas(HWND window, bool fullscreen) : window_(window), fullscreen_(fullscreen) {
+Canvas::Canvas(HWND window, FullscreenSession* fullscreen) : window_(window), fullscreen_(fullscreen) {
     if (!window_) throw std::runtime_error("Cannot create the Mandelbrot view.");
     SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-    if (fullscreen_) GetCursorPos(&origin_);
 }
 
 Canvas::~Canvas() {
@@ -88,28 +123,24 @@ LRESULT CALLBACK Canvas::procedure(HWND window, UINT message, WPARAM wp, LPARAM 
         return TRUE;
     }
     if (self->fullscreen_) {
+        auto& session = *self->fullscreen_;
         switch (message) {
         case WM_ACTIVATEAPP:
-            if (!wp) self->closing_ = true;
+            session.checkFocus = !wp;
             return 0;
         case WM_DISPLAYCHANGE:
+            session.checkDisplays = true;
+            return 0;
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
+            session.reason = L"Key press";
+            return 0;
         case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: case WM_XBUTTONDOWN:
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_POINTERDOWN:
-            self->closing_ = true;
+            session.reason = L"Click, touch or scroll";
             return 0;
-        case WM_MOUSEMOVE: {
-            POINT point{};
-            if (GetCursorPos(&point)) {
-                const std::chrono::duration<double> age = Clock::now() - self->opened_;
-                if (motionDismisses(point.x - self->origin_.x, point.y - self->origin_.y, age.count()))
-                    self->closing_ = true;
-                // Ignore the motion that launched the preview, but accumulate
-                // subsequent small movements until they cross the threshold.
-                if (age.count() < motionGraceSeconds) self->origin_ = point;
-            }
+        case WM_MOUSEMOVE:
+            session.motion();
             return 0;
-        }
         }
     }
     return DefWindowProcW(window, message, wp, lp);
@@ -133,21 +164,23 @@ std::wstring Canvas::device() const {
     return renderer_ ? renderer_->name() : std::wstring{};
 }
 
-void runSaver(HWND host, const Settings& settings) {
+const wchar_t* runSaver(HWND host, const Settings& settings) {
     const auto bounds = displays(host);
-    if (bounds.empty()) return;
+    if (bounds.empty()) return L"Preview host closed";
+    FullscreenSession session;
     std::vector<std::unique_ptr<Canvas>> windows;
     for (const auto& rect : bounds) {
         const auto handle = CreateWindowExW(host ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             viewClass, L"Mandelbrot", (host ? WS_CHILD : WS_POPUP) | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
             rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
             host, nullptr, GetModuleHandleW(nullptr), nullptr);
-        if (!handle && host && !IsWindow(host)) return;
-        windows.push_back(std::make_unique<Canvas>(handle, !host));
+        if (!handle && host && !IsWindow(host)) return L"Preview host closed";
+        windows.push_back(std::make_unique<Canvas>(handle, host ? nullptr : &session));
     }
 
-    for (auto& window : windows) ShowWindow(window->window(), SW_SHOWNOACTIVATE);
     const HWND first = windows.front()->window();
+    for (const auto& window : windows)
+        ShowWindow(window->window(), !host && window->window() == first ? SW_SHOW : SW_SHOWNOACTIVATE);
     if (!host) {
         SetForegroundWindow(first);
         SetFocus(first);
@@ -161,13 +194,30 @@ void runSaver(HWND host, const Settings& settings) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) {
                 PostQuitMessage(static_cast<int>(message.wParam));
-                return;
+                return L"Application closed";
             }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        for (const auto& window : windows) {
-            if (window->stopped()) return;
+        if (session.reason) return session.reason;
+        for (const auto& window : windows)
+            if (window->stopped()) return L"Window closed";
+
+        // Windows can notify us during the transition into full screen.
+        // Check the final state after processing the entire message queue.
+        if (session.checkDisplays) {
+            session.checkDisplays = false;
+            const auto current = displays(nullptr);
+            if (!std::is_permutation(bounds.begin(), bounds.end(), current.begin(), current.end(),
+                    [](const RECT& a, const RECT& b) { return EqualRect(&a, &b) != FALSE; }))
+                return L"Display layout changed";
+        }
+        if (session.checkFocus && session.visible && session.age() >= motionGraceSeconds) {
+            const HWND active = GetForegroundWindow();
+            if (std::none_of(windows.begin(), windows.end(),
+                    [active](const auto& window) { return window->window() == active; }))
+                return L"Another window took focus";
+            session.checkFocus = false;
         }
 
         const auto now = Clock::now();
@@ -178,13 +228,14 @@ void runSaver(HWND host, const Settings& settings) {
         }
         if (host) {
             RECT parent{}, child{};
-            if (!GetClientRect(host, &parent) || !GetClientRect(first, &child)) return;
+            if (!GetClientRect(host, &parent) || !GetClientRect(first, &child)) return L"Preview host closed";
             if (parent.right != child.right || parent.bottom != child.bottom)
                 SetWindowPos(first, nullptr, 0, 0, parent.right, parent.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         const std::chrono::duration<double> elapsed = now - start;
         const double time = initialElapsed + elapsed.count() * settings.speed;
         for (auto& window : windows) window->draw(time, settings);
+        if (!host && !session.visible) session.firstFrame();
         next += frameInterval;
         if (next < now) next = now + frameInterval;
     }

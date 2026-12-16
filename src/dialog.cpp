@@ -278,7 +278,16 @@ struct Dialog {
         KillTimer(window, renderTimer);
         ShowWindow(window, SW_HIDE);
         try {
-            runSaver(nullptr, settings);
+            const auto before = Clock::now();
+            const auto reason = runSaver(nullptr, settings);
+            // Make an unexpected early return diagnosable without ever
+            // putting up a message box on the unattended saver desktop.
+            if (!unreadable && Clock::now() - before < std::chrono::seconds(10)) {
+                text(ID_DEVICE, (std::wstring(L"Full screen ended   \u00b7   ") + reason).c_str());
+                deviceShown = true;
+            } else {
+                deviceShown = false;
+            }
         } catch (const std::exception& error) {
             MessageBoxA(window, error.what(), "Mandelbrot Screen Saver", MB_ICONERROR);
         }

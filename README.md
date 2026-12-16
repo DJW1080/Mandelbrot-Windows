@@ -5,7 +5,7 @@ A native 64-bit Windows screen saver with an animated settings preview. The sing
 It targets Windows 10 and 11 on x64 and requires an OpenGL 4.0 or newer
 graphics driver. There is no separate runtime to install.
 
-**[Download Mandelbrot 0.1.1 for Windows x64](https://github.com/DJW1080/Mandelbrot-Windows/releases/download/v0.1.1/Mandelbrot-0.1.1-Windows-x86_64.zip)** · [Release notes and checksum](https://github.com/DJW1080/Mandelbrot-Windows/releases/tag/v0.1.1)
+**[Windows x64 downloads, release notes and checksums](https://github.com/DJW1080/Mandelbrot-Windows/releases)**
 
 ![Mandelbrot settings showing Seahorse valley in the Aurora palette](docs/Settings.png)
 
@@ -44,13 +44,18 @@ saver and apply that choice before deleting the extracted files.
 - **Pause** lets the current image finish refining. **Next region** changes the
   preview even while paused. **Full screen** starts a fresh tour on every
   monitor using the current choices. Any key, click, scroll or deliberate mouse
-  movement returns to the dialog. Mouse movement has a short launch grace period.
+  movement returns to the dialog. Mouse movement has a short grace period
+  starting after the first frame appears on all monitors.
 - **Restore defaults** loads Aurora, Ultra and 1.00× into the dialog. **Save**
   writes preferences for the current Windows account. **Cancel** discards changes.
 
 On a small display or at large text sizes, the settings window reduces the
 preview size first. If scrollbars appear, use the wheel or press **Tab** to
 bring each control into view.
+
+If the screen saver closes immediately, right-click `Mandelbrot.scr`, choose
+**Configure** and use **Full screen** in the settings window. If the preview
+ends within ten seconds, the bottom of the window shows what ended it.
 
 The renderer targets 30 presentations per second. It measures how long the
 GPU spends computing double-precision orbits and adjusts the amount of work
@@ -85,10 +90,11 @@ ctest --test-dir build -C Release --output-on-failure
 cpack --config build/CPackConfig.cmake -C Release -B dist
 ```
 
-The Visual Studio output is `build\Release\Mandelbrot.scr`. The two desktop
-tests require an interactive desktop and OpenGL 4.0. The package test builds
-and unpacks a ZIP to verify its contents. To run just the portable tests,
-add `-L portable` to the CTest command.
+The Visual Studio output is `build\Release\Mandelbrot.scr`. The three desktop
+tests require an interactive desktop and OpenGL 4.0. The full-screen test
+opens the saver briefly. Avoid using the keyboard or mouse while it runs.
+The package test builds and unpacks a ZIP to verify its contents. To run
+just the portable tests, add `-L portable` to the CTest command.
 
 For a Linux cross-build, install CMake, Ninja and the MinGW-w64 x86-64 C++
 toolchain with windres. The resulting Windows binary is `build/Mandelbrot.scr`.
