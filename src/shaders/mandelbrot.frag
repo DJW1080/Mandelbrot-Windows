@@ -8,10 +8,15 @@ uniform int uSamples;
 const int PALETTE_STOP_COUNT = 6;
 uniform vec3 uPaletteStops[PALETTE_STOP_COUNT];
 uniform float uPhase;
+uniform int uGarden;
+uniform int uStart;
+uniform dvec2 uFixed;
+uniform dvec2 uLinear;
+uniform dvec2 uQuadratic;
 out vec4 fragmentColour;
 
 const double ESCAPE_RADIUS_SQUARED = 65536.0LF;
-const vec3 INTERIOR = vec3(5.0, 9.0, 15.0) / 255.0;
+const vec3 INTERIOR = vec3(0.0);
 const float COLOUR_CYCLES_PER_ITERATION = 0.028;
 const vec2 SAMPLE_OFFSETS[4] = vec2[4](
     vec2(-0.375, -0.125), vec2(0.125, -0.375),
@@ -26,10 +31,28 @@ bool knownInterior(dvec2 c) {
     return cardioid || bulb;
 }
 
-bool escaped(dvec2 c, out float smoothIteration) {
-    if (knownInterior(c)) return false;
+dvec2 product(dvec2 a, dvec2 b) {
+    return dvec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+bool escaped(dvec2 pixel, out float smoothIteration) {
+    // Avoid adding sub-pixel displacements to the centre until they have
+    // grown large enough. At the deep destinations the reference orbit
+    // has already landed on its fixed point (see orbit.hpp).
+    precise dvec2 dc = pixel * uPixelSpan;
+    precise dvec2 c = uCentre + dc;
     precise dvec2 z = dvec2(0.0LF);
-    for (int iteration = 1; iteration <= uIterations; ++iteration) {
+    int step = uStart;
+    if (step > 0) {
+        dvec2 u = pixel / double(uResolution.x);
+        precise dvec2 dz = product(u, uLinear + product(u, uQuadratic));
+        while (step < uIterations && dot(dz, dz) < 0.01LF) {
+            dz = product(dz, 2.0LF * uFixed + dz) + dc;
+            ++step;
+        }
+        z = uFixed + dz;
+    } else if (knownInterior(c)) return false;
+    for (int iteration = step + 1; iteration <= uIterations; ++iteration) {
         z = dvec2(z.x * z.x - z.y * z.y, 2.0LF * z.x * z.y) + c;
         double magnitudeSquared = dot(z, z);
         if (magnitudeSquared > ESCAPE_RADIUS_SQUARED) {
@@ -45,7 +68,8 @@ vec3 paletteStop(int index) {
 }
 
 vec3 palette(float smoothIteration) {
-    float position = fract(smoothIteration * COLOUR_CYCLES_PER_ITERATION + uPhase) * float(PALETTE_STOP_COUNT);
+    float rate = uGarden != 0 ? 1.0 / 41.2 : COLOUR_CYCLES_PER_ITERATION;
+    float position = fract(smoothIteration * rate + uPhase) * float(PALETTE_STOP_COUNT);
     int index = int(floor(position));
     float t = fract(position);
     vec3 before = paletteStop(index - 1);
@@ -68,20 +92,14 @@ vec3 toSRGB(vec3 colour) {
                greaterThan(colour, vec3(0.0031308)));
 }
 
-dvec2 coordinate(vec2 offset) {
-    dvec2 pixel = dvec2(gl_FragCoord.xy + offset) - dvec2(uResolution) * 0.5LF;
-    // Share the CPU's correctly rounded pixel spacing and prevent FMA contraction.
-    precise dvec2 point = uCentre + pixel * uPixelSpan;
-    return point;
-}
-
 void main() {
     vec3 linearColour = vec3(0.0);
     for (int index = 0; index < uSamples; ++index) {
         vec2 offset = uSamples == 1 ? vec2(0.0) : SAMPLE_OFFSETS[index];
         if (uSamples == 2) offset = index == 0 ? vec2(-0.25) : vec2(0.25);
         float smoothIteration;
-        vec3 colour = escaped(coordinate(offset), smoothIteration) ? palette(smoothIteration) : INTERIOR;
+        dvec2 pixel = dvec2(gl_FragCoord.xy + offset) - dvec2(uResolution) * 0.5LF;
+        vec3 colour = escaped(pixel, smoothIteration) ? palette(smoothIteration) : INTERIOR;
         linearColour += toLinear(colour);
     }
     vec3 colour = toSRGB(linearColour / float(uSamples));

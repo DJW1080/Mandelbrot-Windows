@@ -149,22 +149,30 @@ LRESULT CALLBACK Canvas::procedure(HWND window, UINT message, WPARAM wp, LPARAM 
 void Canvas::draw(double elapsed, const Settings& settings) {
     if (stopped() || !IsWindowVisible(window_)) return;
     if (!dirty_ && lastElapsed_ == elapsed && settings.palette == lastSettings_.palette &&
-        settings.quality == lastSettings_.quality && renderer_ && renderer_->settled()) return;
+        settings.quality == lastSettings_.quality && settings.place == lastSettings_.place &&
+        settings.cycleColours == lastSettings_.cycleColours && settings.repeat == lastSettings_.repeat &&
+        renderer_ && renderer_->settled()) return;
 
     RECT rect{};
     if (!GetClientRect(window_, &rect) || !rect.right || !rect.bottom) return;
     if (!renderer_) renderer_ = std::make_unique<Renderer>(window_);
-    renderer_->draw(rect.right, rect.bottom, elapsed, settings);
+    const auto view = fitView(sample(elapsed, settings), rect.right, rect.bottom);
+    renderer_->draw(rect.right, rect.bottom, view, settings);
     lastSettings_ = settings;
     lastElapsed_ = elapsed;
     dirty_ = false;
+}
+
+std::vector<unsigned char> Canvas::still(int width, int height, double elapsed, const Settings& settings) {
+    if (!renderer_) throw std::runtime_error("The preview is not ready.");
+    return renderer_->still(width, height, fitView(sample(elapsed, settings), width, height), settings);
 }
 
 std::wstring Canvas::device() const {
     return renderer_ ? renderer_->name() : std::wstring{};
 }
 
-const wchar_t* runSaver(HWND host, const Settings& settings) {
+const wchar_t* runSaver(HWND host, const Settings& settings, double startTime) {
     const auto bounds = displays(host);
     if (bounds.empty()) return L"Preview host closed";
     FullscreenSession session;
@@ -233,7 +241,7 @@ const wchar_t* runSaver(HWND host, const Settings& settings) {
                 SetWindowPos(first, nullptr, 0, 0, parent.right, parent.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         const std::chrono::duration<double> elapsed = now - start;
-        const double time = initialElapsed + elapsed.count() * settings.speed;
+        const double time = startTime + elapsed.count() * settings.speed;
         for (auto& window : windows) window->draw(time, settings);
         if (!host && !session.visible) session.firstFrame();
         next += frameInterval;

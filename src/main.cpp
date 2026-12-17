@@ -1,20 +1,14 @@
 #include "launch.hpp"
+#include "preferences.hpp"
 #include "saver.hpp"
 
 #include <commctrl.h>
-#include <cmath>
 #include <exception>
 
 namespace mb {
 namespace {
 constexpr wchar_t registryKey[] = L"Software\\Mandelbrot Screen Saver";
 constexpr wchar_t valueName[] = L"Preferences";
-constexpr DWORD version = 1;
-
-// One value keeps all three controls consistent between /c, /p and /s.
-struct Preferences {
-    DWORD format, palette, quality, speedMillionths;
-};
 
 bool loadSettings(Settings& settings) {
     Preferences data{};
@@ -22,20 +16,13 @@ bool loadSettings(Settings& settings) {
     const auto result = RegGetValueW(HKEY_CURRENT_USER, registryKey, valueName,
                                      RRF_RT_REG_BINARY, nullptr, &data, &size);
     if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) return true;
-    if (result != ERROR_SUCCESS || size != sizeof data || data.format != version) return false;
-    Settings candidate{static_cast<int>(data.palette), static_cast<int>(data.quality),
-                       data.speedMillionths / 1e6};
-    if (!valid(candidate)) return false;
-    settings = candidate;
-    return true;
+    return result == ERROR_SUCCESS && decode(data, size, settings);
 }
 } // namespace
 
 LSTATUS saveSettings(const Settings& settings) {
     if (!valid(settings)) return ERROR_INVALID_DATA;
-    const Preferences data{version, static_cast<DWORD>(settings.palette),
-                           static_cast<DWORD>(settings.quality),
-                           static_cast<DWORD>(std::lround(settings.speed * 1e6))};
+    const auto data = encode(settings);
     return RegSetKeyValueW(HKEY_CURRENT_USER, registryKey, valueName, REG_BINARY, &data, sizeof data);
 }
 } // namespace mb

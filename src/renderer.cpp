@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "refinement.hpp"
+#include "orbit.hpp"
 
 #include <GL/gl.h>
 #include <algorithm>
@@ -118,6 +119,7 @@ struct GL {
     GL_PROC(void, GetProgramiv, GLuint, GLenum, GLint*);
     GL_PROC(void, GetProgramInfoLog, GLuint, GLsizei, GLsizei*, char*);
     GL_PROC(void, UseProgram, GLuint);
+    GL_PROC(void, ActiveTexture, GLenum);
     GL_PROC(void, GenVertexArrays, GLsizei, GLuint*);
     GL_PROC(void, BindVertexArray, GLuint);
     GL_PROC(GLint, GetUniformLocation, GLuint, const char*);
@@ -210,7 +212,8 @@ struct Renderer::Impl {
     GL gl;
     std::wstring device;
     GLuint orbit, present;
-    Frame front, back;
+    Frame front, back, outgoing, stillFrame;
+    View lastOutgoing{};
     View previous{};
     Extent output{};
     DetailBudget budget;
@@ -242,6 +245,14 @@ struct Renderer::Impl {
         glScissor(0, first, frame.width, rows);
         gl.UseProgram(orbit);
         gl.Uniform2d(gl.GetUniformLocation(orbit, "uCentre"), view.real, view.imaginary);
+        const auto ref = referenceOrbit(view);
+        gl.Uniform1i(gl.GetUniformLocation(orbit, "uStart"), ref.step);
+        if (ref.step) {
+            gl.Uniform2d(gl.GetUniformLocation(orbit, "uFixed"), ref.fixed.real(), ref.fixed.imag());
+            gl.Uniform2d(gl.GetUniformLocation(orbit, "uLinear"), ref.linear.real(), ref.linear.imag());
+            gl.Uniform2d(gl.GetUniformLocation(orbit, "uQuadratic"), ref.quadratic.real(), ref.quadratic.imag());
+        }
+        gl.Uniform1i(gl.GetUniformLocation(orbit, "uGarden"), frame.palette == gardenPalette);
         gl.Uniform1d(gl.GetUniformLocation(orbit, "uPixelSpan"), view.span / frame.width);
         gl.Uniform2f(gl.GetUniformLocation(orbit, "uResolution"),
                      static_cast<float>(frame.width), static_cast<float>(frame.height));
@@ -252,6 +263,25 @@ struct Renderer::Impl {
         gl.Uniform1f(gl.GetUniformLocation(orbit, "uPhase"), static_cast<float>(view.phase));
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_SCISSOR_TEST);
+    }
+
+    std::vector<unsigned char> still(int width, int height, const View& view, const Settings& settings) {
+        if (width < 1 || height < 1) throw std::runtime_error("The preview is empty.");
+        context.makeCurrent();
+        stillFrame.resize(gl, width, height);
+        stillFrame.view = view;
+        stillFrame.quality = settings.quality;
+        stillFrame.palette = settings.palette;
+        const int rows = std::max(1, DetailBudget::initialPixels / width);
+        for (int y = 0; y < height; y += rows)
+            renderStrip(stillFrame, y, std::min(rows, height - y));
+        gl.BindFramebuffer(framebuffer, 0);
+        glBindTexture(GL_TEXTURE_2D, stillFrame.texture);
+        std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glBindTexture(GL_TEXTURE_2D, front.texture);
+        if (glGetError()) throw std::runtime_error("Could not read the Mandelbrot image.");
+        return pixels;
     }
 
     void updateBudget() {
@@ -299,6 +329,17 @@ struct Renderer::Impl {
         }
     }
 
+    void transform(const Frame& source, const View& view, const char* size, const char* offset) {
+        const float scale = static_cast<float>(view.span / source.view.span);
+        const double sourceAspect = double(source.width) / source.height;
+        const float aspect = static_cast<float>(output.height * sourceAspect / output.width);
+        // Subtract world coordinates on the CPU before converting to texture units.
+        gl.Uniform2f(gl.GetUniformLocation(present, size), scale, scale * aspect);
+        gl.Uniform2f(gl.GetUniformLocation(present, offset),
+            static_cast<float>((view.real - source.view.real) / source.view.span),
+            static_cast<float>((view.imaginary - source.view.imaginary) * sourceAspect / source.view.span));
+    }
+
     void draw(int width, int height, const View& view, const Settings& settings) {
         if (width < 1 || height < 1) return;
         context.makeCurrent();
@@ -307,12 +348,26 @@ struct Renderer::Impl {
             // A differently shaped window needs a fresh view immediately.
             if (double(width) * output.height != double(height) * output.width)
                 front.palette = -1;
+            outgoing.palette = -1;
             output = {width, height};
+        }
+
+        // Retain the final visible image of the outgoing shot. A repeat
+        // starts at a wider span even though its region number is unchanged.
+        if (view.opacity >= 1.0 || outgoing.palette != settings.palette)
+            outgoing.palette = -1;
+        if (view.opacity < 1.0 && front.palette == settings.palette &&
+            (view.region != previous.region || view.span > previous.span)) {
+            std::swap(front, outgoing);
+            lastOutgoing = previous;
+            front.palette = -1;
+            nextRow = 0;
         }
 
         auto exact = [&] {
             return front.width == width && front.height == height && front.palette == settings.palette
                 && front.quality == settings.quality && front.view.region == view.region
+                && front.view.real == view.real && front.view.imaginary == view.imaginary
                 && front.view.span == view.span && front.view.phase == view.phase;
         };
         if (!exact()) refine(view, settings);
@@ -337,12 +392,17 @@ struct Renderer::Impl {
         gl.Uniform1i(gl.GetUniformLocation(present, "uImage"), 0);
         gl.Uniform2f(gl.GetUniformLocation(present, "uResolution"),
                      static_cast<float>(width), static_cast<float>(height));
-        const float scale = static_cast<float>(view.span / front.view.span);
-        // Even a rounded intermediate size must preserve square fractal pixels.
-        const float aspect = static_cast<float>((double(height) * front.width) /
-                                                (double(width) * front.height));
-        gl.Uniform2f(gl.GetUniformLocation(present, "uScale"), scale, scale * aspect);
-        gl.Uniform1f(gl.GetUniformLocation(present, "uOpacity"), static_cast<float>(view.opacity));
+        transform(front, view, "uScale", "uOffset");
+        const bool dissolve = outgoing.palette != -1;
+        if (dissolve) {
+            gl.ActiveTexture(0x84C1); // GL_TEXTURE1
+            glBindTexture(GL_TEXTURE_2D, outgoing.texture);
+            gl.Uniform1i(gl.GetUniformLocation(present, "uOutgoing"), 1);
+            transform(outgoing, lastOutgoing, "uOldScale", "uOldOffset");
+            gl.ActiveTexture(0x84C0); // GL_TEXTURE0
+        }
+        gl.Uniform1f(gl.GetUniformLocation(present, "uOpacity"),
+                     dissolve ? static_cast<float>(view.opacity) : 1.0f);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         if (glGetError() || !SwapBuffers(context.dc))
             throw std::runtime_error("OpenGL could not display the Mandelbrot image.");
@@ -352,8 +412,12 @@ struct Renderer::Impl {
 Renderer::Renderer(HWND window) : impl_(std::make_unique<Impl>(window)) {}
 Renderer::~Renderer() = default;
 
-void Renderer::draw(int width, int height, double elapsed, const Settings& settings) {
-    impl_->draw(width, height, sample(elapsed), settings);
+void Renderer::draw(int width, int height, const View& view, const Settings& settings) {
+    impl_->draw(width, height, view, settings);
+}
+
+std::vector<unsigned char> Renderer::still(int width, int height, const View& view, const Settings& settings) {
+    return impl_->still(width, height, view, settings);
 }
 
 bool Renderer::settled() const { return impl_->complete; }

@@ -24,6 +24,7 @@ public:
     bool stopped() const { return !window_ || closing_; }
     void draw(double elapsed, const Settings& settings);
     std::wstring device() const;
+    std::vector<unsigned char> still(int width, int height, double elapsed, const Settings& settings);
 
 private:
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
@@ -37,7 +38,7 @@ private:
 };
 
 // A null host means a full-screen session across all monitors.
-const wchar_t* runSaver(HWND host, const Settings& settings);
+const wchar_t* runSaver(HWND host, const Settings& settings, double startTime = initialElapsed);
 int configure(HWND owner, Settings settings, bool unreadable);
 LSTATUS saveSettings(const Settings& settings);
 } // namespace mb

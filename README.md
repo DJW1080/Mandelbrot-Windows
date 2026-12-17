@@ -1,15 +1,20 @@
 # Mandelbrot for Windows
 
-A native 64-bit Windows screen saver with an animated settings preview. The single
-`Mandelbrot.scr` file includes the Win32 interface, OpenGL shaders and icon.
+An animated tour of 16 places in the Mandelbrot set. Follow the long antenna
+to a miniature, watch six rays bloom into stars, or dive into the paired curls
+of Seahorse Valley. The screen saver fills every display without menus or text.
+Open **Settings** to explore the tour yourself.
+
+The single `Mandelbrot.scr` file includes the native Win32 interface, OpenGL
+shaders and icon. It calculates every view locally and works offline.
 It targets Windows 10 and 11 on x64 and requires an OpenGL 4.0 or newer
 graphics driver. There is no separate runtime to install.
 
 **[Windows x64 downloads, release notes and checksums](https://github.com/DJW1080/Mandelbrot-Windows/releases)**
 
-![Mandelbrot settings showing Seahorse valley in the Aurora palette](docs/Settings.png)
+![Northern Lights settings window with the Deep star preview and Places to explore list](docs/Settings.png)
 
-*The settings window running under Wine. Window styling follows the host system.*
+*The Northern Lights theme in Settings under Wine. Changing the palette in Studio controls affects the fractal, leaving the window colours unchanged.*
 
 ## Install and use
 
@@ -18,7 +23,7 @@ graphics driver. There is no separate runtime to install.
 2. Right-click **Mandelbrot.scr** and choose **Install**. On Windows 11, you
    may need to open **Show more options** first.
 3. In **Screen Saver Settings**, select **Mandelbrot** and open **Settings**.
-   Choose your colours, quality and speed, then click **Save**.
+   Choose a starting place, colours, quality and speed, then click **Save settings**.
 4. Set the Windows **Wait** time and your preferred sign-in behaviour.
    Click **Preview** to try it, then **Apply** and **OK**.
 
@@ -31,23 +36,40 @@ does not install a background watcher or change your lock settings. To remove
 it, search Windows for **Change screen saver**, select **(None)** or another
 saver and apply that choice before deleting the extracted files.
 
-## Controls
+## Explore the tour
 
-- **Colour palette** offers the 12 original palettes from Aurora to Monochrome.
-  The swatches show the six colours in each cycle.
-- **Rendering quality** controls orbit iterations and sampling. Eco and Balanced
+**Upgrading from v0.1.x?** Your palette, quality, speed and colour cycling
+carry over. Choose **Defaults** and **Save settings** to use the new **Cobalt
+& gold** palette and the tour shown here. **Cancel** discards changes.
+
+- **Places to explore** groups 16 journeys by the features they visit.
+  Pick a thumbnail or use the previous and next arrows. That selection sets
+  the starting place for the saver. Automatic playback advances the preview
+  without changing your saved starting place.
+- **Pause** lets the picture finish rendering. Drag the bar below the preview
+  to pause at any point in the zoom. Press **Resume** to keep moving.
+- **Full screen** starts the moving tour from the preview position on every
+  monitor. Any key, click, scroll or deliberate mouse movement returns to
+  Settings. Mouse movement has a short grace period after all displays show
+  their first frame.
+- **Save image** renders a PNG at the chosen quality and preview aspect
+  ratio, at least 1,920 pixels wide. During a transition it saves the incoming
+  place. The file contains the fractal alone.
+
+## Studio controls
+
+- **Repeat this place** loops the current zoom. Turn it off to visit all
+  16 places in sequence. At 1.00× speed each zoom takes 32 seconds and the
+  complete tour takes 8 minutes 32 seconds.
+- **Colour palette** offers Cobalt & gold and the original 12 palettes.
+  **Cycle colours** moves the colours through the gradient while the camera
+  zooms. The thumbnail guide always uses Cobalt & gold.
+- **Rendering quality** controls iteration limits and sampling. Eco and Balanced
   use one sample per pixel, High uses two and Ultra uses four. Ultra is the
   default. Try Eco on slower graphics hardware.
-- **Journey speed** runs from 0.01× to 2.00× on a logarithmic slider. At 1.00×
-  each region lasts 40 seconds. The tour visits Seahorse valley, The whole set,
-  Spiral garden and Northern filaments in sequence.
-- **Pause** lets the current image finish refining. **Next region** changes the
-  preview even while paused. **Full screen** starts a fresh tour on every
-  monitor using the current choices. Any key, click, scroll or deliberate mouse
-  movement returns to the dialog. Mouse movement has a short grace period
-  starting after the first frame appears on all monitors.
-- **Restore defaults** loads Aurora, Ultra and 1.00× into the dialog. **Save**
-  writes preferences for the current Windows account. **Cancel** discards changes.
+- **Journey speed** runs from 0.01× to 2.00× on a logarithmic slider.
+- **Copy view details** copies the name, zoom, approximate centre coordinates,
+  palette and position in the current journey as text.
 
 On a small display or at large text sizes, the settings window reduces the
 preview size first. If scrollbars appear, use the wheel or press **Tab** to
@@ -63,6 +85,16 @@ per frame. During a fast zoom it can use a smaller, more recent image to keep
 detail visible. **Pause** in Settings to let the preview finish at its full
 resolution and selected quality. The settings window also shows the graphics
 device or a driver error if the preview fails.
+
+## Deep zooms
+
+The overview defines 1×. The camera preserves vertical framing on wide
+displays and fits the whole set horizontally in portrait. The six Deep Zoom
+places use a mathematical reference orbit at a point where the Mandelbrot
+iteration reaches a repelling fixed point. The renderer tracks each pixel's
+offset from that orbit, so it can still resolve neighbouring pixels when
+their coordinates round to the same double. **Googol spiral** starts at
+10¹⁰⁰×. These extreme magnifications apply to the selected deep destinations.
 
 ## Windows integration
 
@@ -90,7 +122,7 @@ ctest --test-dir build -C Release --output-on-failure
 cpack --config build/CPackConfig.cmake -C Release -B dist
 ```
 
-The Visual Studio output is `build\Release\Mandelbrot.scr`. The three desktop
+The Visual Studio output is `build\Release\Mandelbrot.scr`. The four desktop
 tests require an interactive desktop and OpenGL 4.0. The full-screen test
 opens the saver briefly. Avoid using the keyboard or mouse while it runs.
 The package test builds and unpacks a ZIP to verify its contents. To run
@@ -105,7 +137,7 @@ cmake --build build
 cpack --config build/CPackConfig.cmake -B dist
 ```
 
-The portable journey, command-line, dialog layout and rendering budget tests
+The portable journey, preferences, command-line, layout and rendering budget tests
 can also run natively on Linux.
 
 ```sh
@@ -116,14 +148,17 @@ ctest --test-dir build-tests --output-on-failure
 
 ## Origin and verification
 
-The tour, colour stops, quality presets, GLSL and icon were adapted from
+The presentation and place browser take inspiration from the
+[Fractal Garden Mandelbrot explorer](https://fractal.garden/mandelbrot).
+The thumbnail images are rendered by the saver. The original tour, colour
+stops, quality presets, GLSL and icon were adapted from
 [DJW1080/Mandelbrot-LinuxMint](https://github.com/DJW1080/Mandelbrot-LinuxMint/tree/d7d7dfa2bd70c6ec2053ff889a87da105088713c)
 under the MIT licence. See `LICENSE`. The Windows host, settings and WGL
 integration are written in C++ for this port.
 
 The x64 MinGW build was exercised in an isolated Wine 9 desktop with Mesa
 software OpenGL. Checks covered shader output, all palettes and regions,
-preview resizing and shutdown, preferences, compact layouts, display scaling
-and input dismissal.
+preview resizing and shutdown, the settings controls, preferences, PNG
+export, compact layouts and input dismissal.
 Installation through Windows itself, physical GPUs and multiple monitors
 still need testing on Windows.
